@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Теория Всего — 2D Minecraft с физикой</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Inter:wght@400;600&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: 'Inter', system-ui, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #topbar {
+    height: 48px;
+    background: linear-gradient(90deg, #161b22, #1f2937);
+    border-bottom: 1px solid #30363d;
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    gap: 16px;
+    z-index: 10;
+  }
+
+  #topbar h1 {
+    font-family: 'Press Start 2P', monospace;
+    font-size: 13px;
+    color: #58a6ff;
+    letter-spacing: 0.5px;
+  }
+
+  .stat {
+    font-size: 13px;
+    color: #8b949e;
+    background: #21262d;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid #30363d;
+  }
+
+  .stat span { color: #7ee787; font-weight: 600; }
+
+  #game-container {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background: #0d1117;
+  }
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+
+  #ui {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    background: rgba(22, 27, 34, 0.92);
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid #30363d;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+    backdrop-filter: blur(8px);
+  }
+
+  .slot {
+    width: 48px;
+    height: 48px;
+    background: #21262d;
+    border: 2px solid #30363d;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s;
+    position: relative;
+    font-size: 20px;
+  }
+
+  .slot:hover { border-color: #58a6ff; transform: translateY(-2px); }
+  .slot.active { border-color: #58a6ff; box-shadow: 0 0 0 2px rgba(88,166,255,0.3); background: #1f6feb33; }
+
+  .slot .count {
+    position: absolute;
+    bottom: 2px;
+    right: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #e6edf3;
+    text-shadow: 0 1px 2px #000;
+  }
+
+  #hint {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    background: rgba(22, 27, 34, 0.9);
+    border: 1px solid #30363d;
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-size: 12px;
+    line-height: 1.6;
+    max-width: 260px;
+    color: #8b949e;
+  }
+
+  #hint b { color: #58a6ff; }
+
+  #fps {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    font-size: 12px;
+    color: #8b949e;
+    background: rgba(22,27,34,0.8);
+    padding: 4px 8px;
+    border-radius: 6px;
+  }
+
+  .toast {
+    position: absolute;
+    top: 70px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #238636;
+    color: white;
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <div id="topbar">
+    <h1>ТЕОРИЯ ВСЕГО</h1>
+    <div class="stat">Блоки: <span id="block-count">0</span></div>
+    <div class="stat">Физика: <span>Matter.js</span></div>
+    <div class="stat">Режим: <span id="mode-label">Песочница</span></div>
+  </div>
+
+  <div id="game-container">
+    <canvas id="game"></canvas>
+    <div id="fps">60 FPS</div>
+    <div id="hint">
+      <b>Управление</b><br>
+      ЛКМ — хватать / ломать<br>
+      ПКМ — ставить блок<br>
+      1–7 — выбор блока<br>
+      WASD / Стрелки — камера<br>
+      R — сбросить мир<br>
+      Space — спавн ящика
+    </div>
+    <div id="ui"></div>
+    <div class="toast" id="toast"></div>
+  </div>
+
+<script>
+// ====================== CONFIG ======================
+const TILE = 32;
+const WORLD_W = 120;
+const WORLD_H = 40;
+const GRAVITY = 1.15;
+
+const BLOCKS = {
+  air:   { id: 0, name: 'Воздух',  color: null, solid: false },
+  dirt:  { id: 1, name: 'Земля',   color: '#8B5A2B', solid: true, friction: 0.8 },
+  grass: { id: 2, name: 'Трава',   color: '#4CAF50', solid: true, friction: 0.7 },
+  stone: { id: 3, name: 'Камень',  color: '#6B7280', solid: true, friction: 0.9 },
+  wood:  { id: 4, name: 'Дерево',  color: '#A16207', solid: true, friction: 0.6 },
+  leaf:  { id: 5, name: 'Листва',  color: '#22C55E', solid: false, friction: 0.3 },
+  sand:  { id: 6, name: 'Песок',   color: '#EAB308', solid: true, friction: 0.5 },
+  brick: { id: 7, name: 'Кирпич',  color: '#B45309', solid: true, friction: 0.85 },
+  glass: { id: 8, name: 'Стекло',  color: '#67E8F9', solid: true, friction: 0.2, alpha: 0.55 },
+};
+
+const PLACEABLE = ['dirt', 'grass', 'stone', 'wood', 'sand', 'brick', 'glass'];
+
+// ====================== STATE ======================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let width, height;
+
+const Engine = Matter.Engine,
+      Bodies = Matter.Bodies,
+      Body = Matter.Body,
+      Composite = Matter.Composite,
+      Mouse = Matter.Mouse,
+      MouseConstraint = Matter.MouseConstraint,
+      Events = Matter.Events;
+
+const engine = Engine.create({
+  gravity: { x: 0, y: GRAVITY },
+  enableSleeping: true
+});
+const world = engine.world;
+
+let grid = [];
+let staticBodies = new Map();
+let dynamicBodies = [];
+let camera = { x: 0, y: 0 };
+let selected = 0;
+let inventory = {
+  dirt: 64, grass: 32, stone: 48, wood: 32, sand: 24, brick: 16, glass: 12
+};
+let mouseConstraint = null;
+let lastTime = performance.now();
+let fps = 60;
+let frameCount = 0;
+let fpsTimer = 0;
+
+// ====================== WORLD GENERATION ======================
+function generateWorld() {
+  grid = Array.from({ length: WORLD_H }, () => Array(WORLD_W).fill(0));
+
+  for (let x = 0; x < WORLD_W; x++) {
+    const heightNoise = Math.sin(x * 0.12) * 3 + Math.sin(x * 0.05) * 5 + 18;
+    const surface = Math.floor(heightNoise);
+
+    for (let y = 0; y < WORLD_H; y++) {
+      if (y > surface + 6) grid[y][x] = 3;
+      else if (y > surface + 1) grid[y][x] = 1;
+      else if (y === surface) grid[y][x] = 2;
+      else if (y > surface - 1 && Math.random() < 0.08) grid[y][x] = 6;
+    }
+
+    if (x > 5 && x < WORLD_W - 5 && Math.random() < 0.07) {
+      const treeH = 4 + Math.floor(Math.random() * 4);
+      for (let t = 1; t <= treeH; t++) {
+        if (surface - t >= 0) grid[surface - t][x] = 4;
+      }
+      for (let lx = -2; lx <= 2; lx++) {
+        for (let ly = 0; ly <= 2; ly++) {
+          const tx = x + lx;
+          const ty = surface - treeH - ly;
+          if (tx >= 0 && tx < WORLD_W && ty >= 0 && Math.random() < 0.75) {
+            if (grid[ty][tx] === 0) grid[ty][tx] = 5;
+          }
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < 8; i++) {
+    const px = 10 + Math.floor(Math.random() * (WORLD_W - 20));
+    const py = 8 + Math.floor(Math.random() * 8);
+    const w = 3 + Math.floor(Math.random() * 4);
+    for (let dx = 0; dx < w; dx++) {
+      if (grid[py][px + dx] === 0) grid[py][px + dx] = 7;
+    }
+  }
+}
+
+function createStaticFromGrid() {
+  staticBodies.forEach(b => Composite.remove(world, b));
+  staticBodies.clear();
+
+  for (let y = 0; y < WORLD_H; y++) {
+    for (let x = 0; x < WORLD_W; x++) {
+      const id = grid[y][x];
+      if (id === 0) continue;
+      const type = Object.values(BLOCKS).find(b => b.id === id);
+      if (!type || !type.solid) continue;
+
+      const body = Bodies.rectangle(
+        x * TILE + TILE / 2,
+        y * TILE + TILE / 2,
+        TILE - 1,
+        TILE - 1,
+        {
+          isStatic: true,
+          friction: type.friction || 0.7,
+          frictionStatic: 0.9,
+          restitution: 0.05,
+          label: `static_${x}_${y}`,
+          render: { fillStyle: type.color }
+        }
+      );
+      body.blockType = Object.keys(BLOCKS).find(k => BLOCKS[k].id === id);
+      body.gridX = x;
+      body.gridY = y;
+      Composite.add(world, body);
+      staticBodies.set(`${x},${y}`, body);
+    }
+  }
+}
+
+// ====================== DYNAMIC OBJECTS ======================
+function spawnBox(wx, wy, type = 'wood') {
+  const b = BLOCKS[type];
+  const body = Bodies.rectangle(wx, wy, TILE - 2, TILE - 2, {
+    friction: b.friction || 0.6,
+    frictionAir: 0.02,
+    restitution: 0.15,
+    density: 0.002,
+    label: 'dynamic',
+    render: { fillStyle: b.color }
+  });
+  body.blockType = type;
+  Composite.add(world, body);
+  dynamicBodies.push(body);
+  return body;
+}
+
+function breakBlock(gx, gy) {
+  const key = `${gx},${gy}`;
+  const body = staticBodies.get(key);
+  if (!body) return;
+
+  const type = body.blockType;
+  Composite.remove(world, body);
+  staticBodies.delete(key);
+  grid[gy][gx] = 0;
+
+  if (inventory[type] !== undefined) {
+    inventory[type] = (inventory[type] || 0) + 1;
+    updateUI();
+  }
+
+  for (let i = 0; i < 4; i++) {
+    const p = Bodies.circle(
+      gx * TILE + TILE / 2 + (Math.random() - 0.5) * 10,
+      gy * TILE + TILE / 2 + (Math.random() - 0.5) * 10,
+      3 + Math.random() * 3,
+      {
+        frictionAir: 0.05,
+        restitution: 0.4,
+        density: 0.001,
+        label: 'debris',
+        render: { fillStyle: BLOCKS[type].color }
+      }
+    );
+    Composite.add(world, p);
+    setTimeout(() => Composite.remove(world, p), 1200 + Math.random() * 800);
+  }
+
+  checkTreeCollapse(gx, gy);
+}
+
+function checkTreeCollapse(gx, gy) {
+  for (let y = gy - 1; y >= 0; y--) {
+    const key = `${gx},${y}`;
+    const body = staticBodies.get(key);
+    if (!body || body.blockType !== 'wood') break;
+
+    Composite.remove(world, body);
+    staticBodies.delete(key);
+    grid[y][gx] = 0;
+
+    const dyn = Bodies.rectangle(
+      gx * TILE + TILE / 2,
+      y * TILE + TILE / 2,
+      TILE - 2,
+      TILE - 2,
+      {
+        friction: 0.5,
+        restitution: 0.1,
+        density: 0.0015,
+        label: 'falling_wood',
+        render: { fillStyle: BLOCKS.wood.color }
+      }
+    );
+    dyn.blockType = 'wood';
+    Composite.add(world, dyn);
+    dynamicBodies.push(dyn);
+
+    for (let lx = -2; lx <= 2; lx++) {
+      for (let ly = -1; ly <= 1; ly++) {
+        const lkey = `${gx + lx},${y + ly}`;
+        const lb = staticBodies.get(lkey);
+        if (lb && lb.blockType === 'leaf') {
+          Composite.remove(world, lb);
+          staticBodies.delete(lkey);
+          grid[y + ly][gx + lx] = 0;
+          const leaf = Bodies.rectangle(
+            (gx + lx) * TILE + TILE / 2,
+            (y + ly) * TILE + TILE / 2,
+            TILE - 4,
+            TILE - 4,
+            {
+              friction: 0.3,
+              frictionAir: 0.04,
+              restitution: 0.2,
+              density: 0.0004,
+              label: 'leaf',
+              render: { fillStyle: BLOCKS.leaf.color }
+            }
+          );
+          leaf.blockType = 'leaf';
+          Composite.add(world, leaf);
+          dynamicBodies.push(leaf);
+        }
+      }
+    }
+  }
+}
+
+function placeBlock(gx, gy, type) {
+  if (gx < 0 || gx >= WORLD_W || gy < 0 || gy >= WORLD_H) return false;
+  if (grid[gy][gx] !== 0) return false;
+  if ((inventory[type] || 0) <= 0) return false;
+
+  grid[gy][gx] = BLOCKS[type].id;
+  inventory[type]--;
+
+  const body = Bodies.rectangle(
+    gx * TILE + TILE / 2,
+    gy * TILE + TILE / 2,
+    TILE - 1,
+    TILE - 1,
+    {
+      isStatic: true,
+      friction: BLOCKS[type].friction || 0.7,
+      restitution: 0.05,
+      label: `static_${gx}_${gy}`,
+      render: { fillStyle: BLOCKS[type].color }
+    }
+  );
+  body.blockType = type;
+  body.gridX = gx;
+  body.gridY = gy;
+  Composite.add(world, body);
+  staticBodies.set(`${gx},${gy}`, body);
+  updateUI();
+  return true;
+}
+
+// ====================== INPUT ======================
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Digit1') selected = 0;
+  if (e.code === 'Digit2') selected = 1;
+  if (e.code === 'Digit3') selected = 2;
+  if (e.code === 'Digit4') selected = 3;
+  if (e.code === 'Digit5') selected = 4;
+  if (e.code === 'Digit6') selected = 5;
+  if (e.code === 'Digit7') selected = 6;
+  if (e.code === 'KeyR') resetWorld();
+  if (e.code === 'Space') {
+    const mx = camera.x + width / 2;
+    const my = camera.y + height / 2 - 100;
+    spawnBox(mx, my, PLACEABLE[selected] || 'wood');
+    showToast('Ящик заспавнен!');
+  }
+  updateUI();
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+let rightDown = false;
+
+canvas.addEventListener('mousedown', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const wx = camera.x + mx;
+  const wy = camera.y + my;
+  const gx = Math.floor(wx / TILE);
+  const gy = Math.floor(wy / TILE);
+
+  if (e.button === 0) {
+    if (staticBodies.has(`${gx},${gy}`)) {
+      breakBlock(gx, gy);
+    }
+  }
+  if (e.button === 2) {
+    rightDown = true;
+    const type = PLACEABLE[selected];
+    if (type) placeBlock(gx, gy, type);
+  }
+});
+
+canvas.addEventListener('mouseup', e => {
+  if (e.button === 2) rightDown = false;
+});
+
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+canvas.addEventListener('mousemove', e => {
+  if (!rightDown) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const gx = Math.floor((camera.x + mx) / TILE);
+  const gy = Math.floor((camera.y + my) / TILE);
+  const type = PLACEABLE[selected];
+  if (type) placeBlock(gx, gy, type);
+});
+
+function setupMouse() {
+  const mouse = Mouse.create(canvas);
+  mouse.pixelRatio = window.devicePixelRatio || 1;
+
+  mouseConstraint = MouseConstraint.create(engine, {
+    mouse: mouse,
+    constraint: {
+      stiffness: 0.2,
+      damping: 0.1,
+      render: { visible: false }
+    }
+  });
+  Composite.add(world, mouseConstraint);
+
+  Events.on(mouseConstraint, 'startdrag', e => {
+    if (e.body.isStatic) {
+      mouseConstraint.constraint.bodyB = null;
+    }
+  });
+}
+
+// ====================== CAMERA ======================
+function updateCamera(dt) {
+  const speed = 420 * dt;
+  if (keys['KeyA'] || keys['ArrowLeft'])  camera.x -= speed;
+  if (keys['KeyD'] || keys['ArrowRight']) camera.x += speed;
+  if (keys['KeyW'] || keys['ArrowUp'])    camera.y -= speed;
+  if (keys['KeyS'] || keys['ArrowDown'])  camera.y += speed;
+
+  camera.x = Math.max(-100, Math.min(camera.x, WORLD_W * TILE - width + 100));
+  camera.y = Math.max(-100, Math.min(camera.y, WORLD_H * TILE - height + 100));
+}
+
+// ====================== RENDER ======================
+function drawBackground() {
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, '#0f172a');
+  grad.addColorStop(0.4, '#1e3a5f');
+  grad.addColorStop(0.7, '#334155');
+  grad.addColorStop(1, '#1e293b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.15)';
+  for (let i = 0; i < 6; i++) {
+    const cx = ((i * 180 - camera.x * 0.15) % (width + 200)) - 100;
+    const cy = 40 + i * 25;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 60 + i * 10, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawGridBlocks() {
+  const startX = Math.max(0, Math.floor(camera.x / TILE) - 1);
+  const endX = Math.min(WORLD_W, Math.ceil((camera.x + width) / TILE) + 1);
+  const startY = Math.max(0, Math.floor(camera.y / TILE) - 1);
+  const endY = Math.min(WORLD_H, Math.ceil((camera.y + height) / TILE) + 1);
+
+  for (let y = startY; y < endY; y++) {
+    for (let x = startX; x < endX; x++) {
+      const id = grid[y][x];
+      if (id === 0) continue;
+      const type = Object.values(BLOCKS).find(b => b.id === id);
+      if (!type || type.id !== 5) continue;
+
+      const px = x * TILE - camera.x;
+      const py = y * TILE - camera.y;
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = type.color;
+      roundRect(ctx, px + 1, py + 1, TILE - 2, TILE - 2, 4);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawBodies() {
+  const bodies = Composite.allBodies(world);
+  for (const body of bodies) {
+    if (body.label === 'debris') {
+      drawCircleBody(body);
+      continue;
+    }
+    if (body.isStatic && body.blockType === 'leaf') continue;
+
+    const verts = body.vertices;
+    if (!verts || verts.length < 3) continue;
+
+    ctx.beginPath();
+    const first = verts[0];
+    ctx.moveTo(first.x - camera.x, first.y - camera.y);
+    for (let i = 1; i < verts.length; i++) {
+      ctx.lineTo(verts[i].x - camera.x, verts[i].y - camera.y);
+    }
+    ctx.closePath();
+
+    const type = BLOCKS[body.blockType] || { color: '#888' };
+    ctx.fillStyle = type.color;
+    if (type.alpha) ctx.globalAlpha = type.alpha;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    if (mouseConstraint && mouseConstraint.body === body) {
+      ctx.strokeStyle = '#58a6ff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+}
+
+function drawCircleBody(body) {
+  ctx.beginPath();
+  ctx.arc(body.position.x - camera.x, body.position.y - camera.y, body.circleRadius, 0, Math.PI * 2);
+  ctx.fillStyle = body.render.fillStyle || '#aaa';
+  ctx.fill();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// ====================== UI ======================
+function updateUI() {
+  const ui = document.getElementById('ui');
+  ui.innerHTML = '';
+  PLACEABLE.forEach((key, i) => {
+    const slot = document.createElement('div');
+    slot.className = 'slot' + (selected === i ? ' active' : '');
+    slot.innerHTML = getBlockEmoji(key) + `<span class="count">${inventory[key] || 0}</span>`;
+    slot.title = BLOCKS[key].name;
+    slot.onclick = () => { selected = i; updateUI(); };
+    ui.appendChild(slot);
+  });
+  document.getElementById('block-count').textContent = staticBodies.size + dynamicBodies.length;
+}
+
+function getBlockEmoji(key) {
+  const map = {
+    dirt: '🟫', grass: '🟩', stone: '⬜', wood: '🟫',
+    sand: '🟡', brick: '🧱', glass: '🔷'
+  };
+  return map[key] || '⬜';
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+// ====================== MAIN LOOP ======================
+function resize() {
+  width = canvas.width = canvas.parentElement.clientWidth;
+  height = canvas.height = canvas.parentElement.clientHeight;
+}
+
+function resetWorld() {
+  Composite.clear(world, false);
+  staticBodies.clear();
+  dynamicBodies = [];
+  generateWorld();
+  createStaticFromGrid();
+  setupMouse();
+  camera.x = (WORLD_W * TILE) / 2 - width / 2;
+  camera.y = 200;
+  showToast('Мир пересоздан!');
+  updateUI();
+}
+
+function gameLoop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  updateCamera(dt);
+  Engine.update(engine, 1000 / 60);
+
+  dynamicBodies = dynamicBodies.filter(b => {
+    if (b.position.y > WORLD_H * TILE + 500) {
+      Composite.remove(world, b);
+      return false;
+    }
+    return true;
+  });
+
+  ctx.clearRect(0, 0, width, height);
+  drawBackground();
+  drawGridBlocks();
+  drawBodies();
+
+  frameCount++;
+  fpsTimer += dt;
+  if (fpsTimer >= 0.5) {
+    fps = Math.round(frameCount / fpsTimer);
+    frameCount = 0;
+    fpsTimer = 0;
+    document.getElementById('fps').textContent = fps + ' FPS';
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ====================== INIT ======================
+function init() {
+  resize();
+  window.addEventListener('resize', resize);
+
+  generateWorld();
+  createStaticFromGrid();
+  setupMouse();
+
+  camera.x = (WORLD_W * TILE) / 2 - width / 2;
+  camera.y = 180;
+
+  for (let i = 0; i < 5; i++) {
+    spawnBox(camera.x + width / 2 + (i - 2) * 50, 100, PLACEABLE[i % PLACEABLE.length]);
+  }
+
+  updateUI();
+  requestAnimationFrame(gameLoop);
+  showToast('Добро пожаловать в Теорию Всего!');
+}
+
+init();
+</script>
+</body>
+</html>
